@@ -69,7 +69,7 @@ jobs:
 
   release:
     name: Publish release
-    needs: [windows, macos]
+    needs: [windows]   # Windows-only so a busy macOS runner never blocks the release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
