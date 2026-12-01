@@ -3,24 +3,20 @@
 #include "PluginProcessor.h"
 #include "VegaUI.h"
 
-// Log-frequency spectrum of the reverb output, styled like the Vega analyser
-class SpectrumView : public juce::Component
+// Scrolling envelope view (LuxeVerb-style): input/sidechain level, threshold, and what the
+// envelope is doing to the wet level or decay. Styled like the Vega analyser screen.
+class EnvelopeView : public juce::Component
 {
 public:
-    explicit SpectrumView(StudioReverbAudioProcessor& p) : proc(p) { display.fill(-120.0f); }
-    void refresh();
+    explicit EnvelopeView(StudioReverbAudioProcessor& p) : proc(p) { levels.fill(-100.0f); factors.fill(1.0f); }
+    void push(float levelDb, float factor);
     void paint(juce::Graphics& g) override;
 
 private:
-    static constexpr int fftOrder = 11, fftSize = 1 << fftOrder;
+    static constexpr int historySize = 220;
     StudioReverbAudioProcessor& proc;
-    juce::dsp::FFT fft { fftOrder };
-    juce::dsp::WindowingFunction<float> window { (size_t) fftSize, juce::dsp::WindowingFunction<float>::hann };
-    std::array<float, fftSize> ring {};
-    std::array<float, fftSize * 2> fftData {};
-    std::array<float, fftSize / 2 + 1> display {};
-    std::array<float, 4096> scratch {};
-    int ringPos = 0;
+    std::array<float, historySize> levels {}, factors {};
+    int head = 0;
 };
 
 class StudioReverbAudioProcessorEditor : public juce::AudioProcessorEditor, private juce::Timer
@@ -31,7 +27,7 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
 
-    static constexpr int W = 1080, H = 560;
+    static constexpr int W = 1080, H = 600;
 
 private:
     void timerCallback() override;
@@ -39,12 +35,31 @@ private:
     StudioReverbAudioProcessor& proc;
     VegaLookAndFeel lnf;
 
-    vegaui::Knob decay, size, damping, predelay, modRate, modDepth, lowCut, highCut, mix, output;
+    // INPUT
+    vegaui::Knob wetGain, lowCut, highCut;
+    // REVERB
+    vegaui::Knob decay, size, brightness, diffusion, character, predelay, modAmp, modFreq;
+    vegaui::Toggle reverbOn, hq;
+    vegaui::Choice freeze;
+    // PITCH
+    vegaui::Toggle pitchOn;
+    vegaui::Knob pitch, pitchFb;
+    // OUTPUT
+    vegaui::Knob dry, wet, width, peakFreq, peakGain, peakQ;
+    vegaui::Toggle limiter;
+    // ENVELOPE
+    vegaui::Choice envMode;
+    vegaui::Toggle sidechain;
+    vegaui::Knob threshold, scale, attack, release;
+
     vegaui::StereoMeter meter;
     vegaui::Oled oled;
-    SpectrumView spectrum;
+    EnvelopeView envView;
     juce::TextButton resetButton { "RESET" };
+
     std::array<int, 6> sectionX {};
+    bool limitLed = false, scLed = false;
+    juce::Rectangle<int> limitLedArea, scLedArea;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(StudioReverbAudioProcessorEditor)
 };

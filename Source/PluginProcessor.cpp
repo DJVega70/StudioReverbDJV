@@ -3,253 +3,187 @@
 
 namespace
 {
-    const char* kIrParams[] = { "decay", "size", "damping", "predelay" };
+    // Order must match the enum below.
+    const char* const kIds[] = {
+        "wetgain", "lowcut", "highcut",
+        "reverbon", "decay", "brightness", "size", "diffusion", "character", "predelay", "modamp", "modfreq", "freeze", "hq",
+        "pitchon", "pitch", "pitchfb",
+        "dry", "wet", "width", "peakfreq", "peakgain", "peakq", "limiter",
+        "envmode", "sidechain", "threshold", "scale", "attack", "release"
+    };
+    enum Id { WetGain, LowCut, HighCut,
+              ReverbOn, Decay, Brightness, Size, Diffusion, Character, PreDelay, ModAmp, ModFreq, Freeze, Hq,
+              PitchOn, Pitch, PitchFb,
+              Dry, Wet, Width, PeakFreq, PeakGain, PeakQ, Limiter,
+              EnvMode, Sidechain, Threshold, Scale, Attack, Release, NumIds };
+    static_assert(std::size(kIds) == NumIds);
+
+    juce::NormalisableRange<float> skewed(float lo, float hi, float centre, float step = 0.0f)
+    {
+        juce::NormalisableRange<float> r(lo, hi, step);
+        r.setSkewForCentre(centre);
+        return r;
+    }
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout StudioReverbAudioProcessor::createLayout()
 {
-    using P = juce::AudioParameterFloat;
+    using F = juce::AudioParameterFloat;
+    using B = juce::AudioParameterBool;
+    using C = juce::AudioParameterChoice;
     using R = juce::NormalisableRange<float>;
+    constexpr int v = 2;   // parameter version (LuxeVerb-style engine)
     juce::AudioProcessorValueTreeState::ParameterLayout l;
 
-    l.add(std::make_unique<P>(juce::ParameterID{ "decay", 1 },    "Decay",      R(0.2f, 10.0f, 0.01f), 2.8f));
-    l.add(std::make_unique<P>(juce::ParameterID{ "size", 1 },     "Room Size",  R(10.0f, 100.0f, 0.1f), 65.0f));
-    l.add(std::make_unique<P>(juce::ParameterID{ "damping", 1 },  "Damping",    R(0.0f, 100.0f, 0.1f), 40.0f));
-    l.add(std::make_unique<P>(juce::ParameterID{ "predelay", 1 }, "Pre-Delay",  R(0.0f, 200.0f, 0.1f), 25.0f));
-    l.add(std::make_unique<P>(juce::ParameterID{ "modrate", 1 },  "Mod Rate",   R(0.1f, 5.0f, 0.01f), 0.8f));
-    l.add(std::make_unique<P>(juce::ParameterID{ "moddepth", 1 }, "Mod Depth",  R(0.0f, 100.0f, 0.1f), 25.0f));
-    l.add(std::make_unique<P>(juce::ParameterID{ "lowcut", 1 },   "Low Cut",    R(20.0f, 1000.0f, 1.0f), 120.0f));
-    l.add(std::make_unique<P>(juce::ParameterID{ "highcut", 1 },  "High Cut",   R(1000.0f, 20000.0f, 1.0f), 7500.0f));
-    l.add(std::make_unique<P>(juce::ParameterID{ "mix", 1 },      "Mix",        R(0.0f, 100.0f, 0.1f), 40.0f));
-    l.add(std::make_unique<P>(juce::ParameterID{ "output", 1 },   "Output",     R(0.0f, 100.0f, 0.1f), 85.0f));
+    // INPUT
+    l.add(std::make_unique<F>(juce::ParameterID{ "wetgain", v },   "Wet Gain",   R(-24.0f, 12.0f, 0.1f), 0.0f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "lowcut", v },    "Low Cut",    skewed(20.0f, 1000.0f, 150.0f, 1.0f), 120.0f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "highcut", v },   "High Cut",   skewed(1000.0f, 20000.0f, 6000.0f, 1.0f), 9000.0f));
+    // REVERB
+    l.add(std::make_unique<B>(juce::ParameterID{ "reverbon", v },  "Reverb On",  true));
+    l.add(std::make_unique<F>(juce::ParameterID{ "decay", v },     "Decay",      skewed(0.1f, 20.0f, 2.5f, 0.01f), 2.5f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "brightness", v },"Brightness", R(0.0f, 100.0f, 0.1f), 60.0f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "size", v },      "Size",       R(0.0f, 100.0f, 0.1f), 45.0f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "diffusion", v }, "Diffusion",  R(0.0f, 100.0f, 0.1f), 70.0f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "character", v }, "Character",  R(0.0f, 1.0f, 0.001f), 0.5f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "predelay", v },  "Pre-Delay",  skewed(0.0f, 500.0f, 60.0f, 0.1f), 20.0f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "modamp", v },    "Mod Amp",    R(0.0f, 100.0f, 0.1f), 30.0f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "modfreq", v },   "Mod Freq",   skewed(0.05f, 5.0f, 0.8f, 0.01f), 0.6f));
+    l.add(std::make_unique<C>(juce::ParameterID{ "freeze", v },    "Freeze Mode", juce::StringArray{ "Normal", "Freeze", "Sustain" }, 0));
+    l.add(std::make_unique<B>(juce::ParameterID{ "hq", v },        "HQ",         true));
+    // PITCH
+    l.add(std::make_unique<B>(juce::ParameterID{ "pitchon", v },   "Pitch On",   false));
+    l.add(std::make_unique<F>(juce::ParameterID{ "pitch", v },     "Pitch Shift", R(-12.0f, 12.0f, 0.01f), 12.0f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "pitchfb", v },   "Pitch Feedback", R(0.0f, 100.0f, 0.1f), 40.0f));
+    // OUTPUT
+    l.add(std::make_unique<F>(juce::ParameterID{ "dry", v },       "Dry",        R(-60.0f, 6.0f, 0.1f), 0.0f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "wet", v },       "Wet",        R(-60.0f, 6.0f, 0.1f), -8.0f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "width", v },     "Width",      R(0.0f, 2.0f, 0.01f), 1.25f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "peakfreq", v },  "Peak Freq",  skewed(100.0f, 16000.0f, 1500.0f, 1.0f), 3000.0f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "peakgain", v },  "Peak Gain",  R(-18.0f, 18.0f, 0.1f), 0.0f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "peakq", v },     "Peak Q",     skewed(0.3f, 6.0f, 1.0f, 0.01f), 1.0f));
+    l.add(std::make_unique<B>(juce::ParameterID{ "limiter", v },   "Wet Limiter", true));
+    // ENVELOPE
+    l.add(std::make_unique<C>(juce::ParameterID{ "envmode", v },   "Envelope Mode", juce::StringArray{ "Off", "Wet", "Decay" }, 0));
+    l.add(std::make_unique<B>(juce::ParameterID{ "sidechain", v }, "Side Chain", false));
+    l.add(std::make_unique<F>(juce::ParameterID{ "threshold", v }, "Threshold",  R(-60.0f, 0.0f, 0.1f), -24.0f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "scale", v },     "Scale",      R(-1.0f, 1.0f, 0.01f), 0.0f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "attack", v },    "Attack",     skewed(0.1f, 100.0f, 5.0f, 0.01f), 1.0f));
+    l.add(std::make_unique<F>(juce::ParameterID{ "release", v },   "Release",    skewed(10.0f, 2000.0f, 250.0f, 1.0f), 250.0f));
     return l;
 }
 
 StudioReverbAudioProcessor::StudioReverbAudioProcessor()
     : AudioProcessor(BusesProperties()
                          .withInput("Input", juce::AudioChannelSet::stereo(), true)
-                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)
+                         .withInput("Sidechain", juce::AudioChannelSet::stereo(), false)),
       apvts(*this, nullptr, "STATE", createLayout())
 {
-    for (auto* id : kIrParams)
-        apvts.addParameterListener(id, this);
-    startTimer(50);
-}
-
-StudioReverbAudioProcessor::~StudioReverbAudioProcessor()
-{
-    stopTimer();
-    for (auto* id : kIrParams)
-        apvts.removeParameterListener(id, this);
+    for (auto* id : kIds)
+    {
+        raw.push_back(apvts.getRawParameterValue(id));
+        jassert(raw.back() != nullptr);
+    }
 }
 
 bool StudioReverbAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 {
-    return layouts.getMainInputChannelSet() == juce::AudioChannelSet::stereo()
-        && layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+    if (layouts.getMainInputChannelSet() != juce::AudioChannelSet::stereo()
+        || layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
+        return false;
+    if (layouts.inputBuses.size() > 1)
+    {
+        const auto sc = layouts.getChannelSet(true, 1);
+        return sc.isDisabled() || sc == juce::AudioChannelSet::mono() || sc == juce::AudioChannelSet::stereo();
+    }
+    return true;
+}
+
+vega::LuxeParams StudioReverbAudioProcessor::readParams() const
+{
+    auto r = [this](Id i) { return raw[(size_t) i]->load(); };
+    vega::LuxeParams p;
+    p.wetGainDb  = r(WetGain);
+    p.lowCut     = r(LowCut);
+    p.highCut    = r(HighCut);
+    p.reverbOn   = r(ReverbOn) > 0.5f;
+    p.decay      = r(Decay);
+    p.brightness = r(Brightness) * 0.01f;
+    p.size       = r(Size) * 0.01f;
+    p.diffusion  = r(Diffusion) * 0.01f;
+    p.character  = r(Character);
+    p.preDelayMs = r(PreDelay);
+    p.modAmp     = r(ModAmp) * 0.01f;
+    p.modFreq    = r(ModFreq);
+    p.freeze     = juce::roundToInt(r(Freeze));
+    p.hq         = r(Hq) > 0.5f;
+    p.pitchOn    = r(PitchOn) > 0.5f;
+    p.pitchSemis = r(Pitch);
+    p.pitchFeedback = r(PitchFb) * 0.01f;
+    p.dryDb      = r(Dry);
+    p.wetDb      = r(Wet);
+    p.width      = r(Width);
+    p.peakFreq   = r(PeakFreq);
+    p.peakGainDb = r(PeakGain);
+    p.peakQ      = r(PeakQ);
+    p.limiter    = r(Limiter) > 0.5f;
+    p.envMode    = juce::roundToInt(r(EnvMode));
+    p.sidechain  = r(Sidechain) > 0.5f;
+    p.thresholdDb = r(Threshold);
+    p.scale      = r(Scale);
+    p.attackMs   = r(Attack);
+    p.releaseMs  = r(Release);
+    return p;
 }
 
 double StudioReverbAudioProcessor::getTailLengthSeconds() const
 {
-    return (double) get("decay") + (double) get("predelay") / 1000.0;
+    return engine.tailSeconds(readParams());
 }
 
-// Same synthetic IR as the web version: decaying, damped, decorrelated stereo noise
-juce::AudioBuffer<float> StudioReverbAudioProcessor::buildImpulseResponse(double sr, float decaySeconds,
-                                                                          float sizePercent, float dampingPercent,
-                                                                          float preDelayMs)
+void StudioReverbAudioProcessor::prepareToPlay(double sr, int)
 {
-    const int length = juce::jmax((int) (sr * 0.1), (int) std::floor(sr * juce::jmin(decaySeconds, 10.0f)));
-    juce::AudioBuffer<float> ir(2, length);
-    auto* left = ir.getWritePointer(0);
-    auto* right = ir.getWritePointer(1);
-
-    const int preDelaySamples = (int) std::floor((preDelayMs / 1000.0) * sr);
-    const float sizeFactor = 0.5f + (sizePercent / 100.0f) * 0.7f;
-    const float dampFactor = 0.05f + (dampingPercent / 100.0f) * 0.9f;
-    const float decayRate = 3.0f / (decaySeconds * sizeFactor);
-
-    juce::Random rng(0x5EEDBEEF); // fixed seed: same settings always sound the same
-
-    for (int i = 0; i < length; ++i)
-    {
-        if (i < preDelaySamples)
-        {
-            left[i] = right[i] = 0.0f;
-            continue;
-        }
-        const float t = (float) ((i - preDelaySamples) / sr);
-        const float env = std::exp(-decayRate * t);
-        const float damp = std::exp(-t * dampFactor * 8.0f);
-        left[i]  = (rng.nextFloat() * 2.0f - 1.0f) * damp * env;
-        right[i] = (rng.nextFloat() * 2.0f - 1.0f) * damp * env;
-    }
-    return ir;
-}
-
-void StudioReverbAudioProcessor::rebuildImpulseResponse()
-{
-    auto ir = buildImpulseResponse(sampleRate, get("decay"), get("size"), get("damping"), get("predelay"));
-    convolution.loadImpulseResponse(std::move(ir), sampleRate,
-                                    juce::dsp::Convolution::Stereo::yes,
-                                    juce::dsp::Convolution::Trim::no,
-                                    juce::dsp::Convolution::Normalise::yes);
-}
-
-void StudioReverbAudioProcessor::parameterChanged(const juce::String&, float)
-{
-    lastIrChangeMs = juce::Time::currentTimeMillis();
-    irDirty = true;
-}
-
-void StudioReverbAudioProcessor::timerCallback()
-{
-    // Debounce: rebuild once the knob has been still for a moment
-    if (irDirty.load() && juce::Time::currentTimeMillis() - lastIrChangeMs.load() > 120)
-    {
-        irDirty = false;
-        rebuildImpulseResponse();
-    }
-}
-
-void StudioReverbAudioProcessor::prepareToPlay(double sr, int samplesPerBlock)
-{
-    sampleRate = sr;
-    blockSize = samplesPerBlock;
-
-    juce::dsp::ProcessSpec spec { sr, (juce::uint32) samplesPerBlock, 2 };
-
-    convolution.prepare(spec);
-    rebuildImpulseResponse();
-
-    lowCutFilter.prepare(spec);
-    lowCutFilter.setType(juce::dsp::StateVariableTPTFilterType::highpass);
-    lowCutFilter.setResonance(1.0f);
-    highCutFilter.prepare(spec);
-    highCutFilter.setType(juce::dsp::StateVariableTPTFilterType::lowpass);
-    highCutFilter.setResonance(1.0f);
-
-    chorusDelay.setMaximumDelayInSamples((int) (0.05 * sr) + 4);
-    chorusDelay.prepare(spec);
-    chorusDelay.reset();
-
-    wetBuffer.setSize(2, samplesPerBlock);
-    lfoPhase = 0.0f;
-
-    const double ramp = 0.05;
-    lowCutSm.reset(sr, ramp);  lowCutSm.setCurrentAndTargetValue(get("lowcut"));
-    highCutSm.reset(sr, ramp); highCutSm.setCurrentAndTargetValue(get("highcut"));
-    depthSm.reset(sr, ramp);   depthSm.setCurrentAndTargetValue(get("moddepth"));
-    rateSm.reset(sr, ramp);    rateSm.setCurrentAndTargetValue(get("modrate"));
-    dryGainSm.reset(sr, ramp);
-    wetGainSm.reset(sr, ramp);
-    masterSm.reset(sr, ramp);
-    const float m = get("mix") / 100.0f * juce::MathConstants<float>::halfPi;
-    dryGainSm.setCurrentAndTargetValue(std::cos(m));
-    wetGainSm.setCurrentAndTargetValue(std::sin(m));
-    masterSm.setCurrentAndTargetValue(get("output") / 100.0f);
-    irDirty = false;
+    engine.prepare(sr);   // all memory is allocated here, never in processBlock
 }
 
 void StudioReverbAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
-    const int n = buffer.getNumSamples();
-    if (buffer.getNumChannels() < 2 || n == 0)
+
+    auto main = getBusBuffer(buffer, true, 0);
+    const int n = main.getNumSamples();
+    if (main.getNumChannels() < 2 || n == 0)
         return;
 
-    if (wetBuffer.getNumSamples() < n)
-        wetBuffer.setSize(2, n, false, false, true);
+    const float* scL = nullptr;
+    const float* scR = nullptr;
+    if (getBusCount(true) > 1)
+        if (auto* bus = getBus(true, 1); bus != nullptr && bus->isEnabled())
+        {
+            auto sc = getBusBuffer(buffer, true, 1);
+            if (sc.getNumChannels() > 0)
+            {
+                scL = sc.getReadPointer(0);
+                scR = sc.getNumChannels() > 1 ? sc.getReadPointer(1) : scL;
+            }
+        }
+    sidechainConnected.store(scL != nullptr);
 
-    // Targets
-    lowCutSm.setTargetValue(get("lowcut"));
-    highCutSm.setTargetValue(get("highcut"));
-    depthSm.setTargetValue(get("moddepth"));
-    rateSm.setTargetValue(get("modrate"));
-    const float m = get("mix") / 100.0f * juce::MathConstants<float>::halfPi;
-    dryGainSm.setTargetValue(std::cos(m));
-    wetGainSm.setTargetValue(std::sin(m));
-    masterSm.setTargetValue(get("output") / 100.0f);
-
-    // Wet path: copy input -> low cut -> high cut -> convolution
-    for (int ch = 0; ch < 2; ++ch)
-        wetBuffer.copyFrom(ch, 0, buffer, ch, 0, n);
-
-    juce::dsp::AudioBlock<float> wetBlock(wetBuffer);
-    auto block = wetBlock.getSubBlock(0, (size_t) n);
-    juce::dsp::ProcessContextReplacing<float> ctx(block);
-
-    lowCutFilter.setCutoffFrequency(lowCutSm.skip(n));
-    highCutFilter.setCutoffFrequency(juce::jmin(highCutSm.skip(n), (float) (sampleRate * 0.45)));
-    lowCutFilter.process(ctx);
-    highCutFilter.process(ctx);
-    convolution.process(ctx);
-
-    // Stereo chorus on the wet signal (L/R delay LFOs in opposite phase)
-    auto* wl = wetBuffer.getWritePointer(0);
-    auto* wr = wetBuffer.getWritePointer(1);
-    auto* ol = buffer.getWritePointer(0);
-    auto* or_ = buffer.getWritePointer(1);
-
-    for (int i = 0; i < n; ++i)
-    {
-        const float depthSec = depthSm.getNextValue() / 100.0f * 0.0035f;
-        const float rate = rateSm.getNextValue();
-        const float lfo = std::sin(lfoPhase);
-        lfoPhase += juce::MathConstants<float>::twoPi * rate / (float) sampleRate;
-        if (lfoPhase > juce::MathConstants<float>::twoPi)
-            lfoPhase -= juce::MathConstants<float>::twoPi;
-
-        const float dL = (0.012f + depthSec * lfo) * (float) sampleRate;
-        const float dR = (0.016f - depthSec * lfo) * (float) sampleRate;
-
-        chorusDelay.pushSample(0, wl[i]);
-        chorusDelay.pushSample(1, wr[i]);
-        const float cl = chorusDelay.popSample(0, dL);
-        const float cr = chorusDelay.popSample(1, dR);
-
-        const float dry = dryGainSm.getNextValue();
-        const float wet = wetGainSm.getNextValue();
-        const float master = masterSm.getNextValue();
-
-        ol[i]  = (ol[i]  * dry + cl * wet) * master;
-        or_[i] = (or_[i] * dry + cr * wet) * master;
-    }
-
-    // Feed spectrum display (mono tap)
-    {
-        int start1, size1, start2, size2;
-        spectrumFifo.prepareToWrite(n, start1, size1, start2, size2);
-        int idx = 0;
-        for (int i = 0; i < size1; ++i, ++idx) spectrumData[(size_t) (start1 + i)] = 0.5f * (ol[idx] + or_[idx]);
-        for (int i = 0; i < size2; ++i, ++idx) spectrumData[(size_t) (start2 + i)] = 0.5f * (ol[idx] + or_[idx]);
-        spectrumFifo.finishedWrite(size1 + size2);
-    }
+    auto* l = main.getWritePointer(0);
+    auto* r = main.getWritePointer(1);
+    engine.process(l, r, scL, scR, n, readParams());
 
     // Output peak meters for the editor
+    float pl = 0.0f, pr = 0.0f;
+    for (int i = 0; i < n; ++i) { pl = std::max(pl, std::abs(l[i])); pr = std::max(pr, std::abs(r[i])); }
+    auto atomicMax = [](std::atomic<float>& a, float v)
     {
-        float pl = 0.0f, pr = 0.0f;
-        for (int i = 0; i < n; ++i) { pl = std::max(pl, std::abs(ol[i])); pr = std::max(pr, std::abs(or_[i])); }
-        auto atomicMax = [] (std::atomic<float>& a, float v)
-        {
-            float prev = a.load();
-            while (prev < v && ! a.compare_exchange_weak(prev, v)) {}
-        };
-        atomicMax(outPeakL, pl);
-        atomicMax(outPeakR, pr);
-    }
-}
-
-int StudioReverbAudioProcessor::pullSpectrumSamples(float* dest, int maxNum)
-{
-    int start1, size1, start2, size2;
-    const int want = juce::jmin(maxNum, spectrumFifo.getNumReady());
-    spectrumFifo.prepareToRead(want, start1, size1, start2, size2);
-    int idx = 0;
-    for (int i = 0; i < size1; ++i) dest[idx++] = spectrumData[(size_t) (start1 + i)];
-    for (int i = 0; i < size2; ++i) dest[idx++] = spectrumData[(size_t) (start2 + i)];
-    spectrumFifo.finishedRead(size1 + size2);
-    return size1 + size2;
+        float prev = a.load();
+        while (prev < v && ! a.compare_exchange_weak(prev, v)) {}
+    };
+    atomicMax(outPeakL, pl);
+    atomicMax(outPeakR, pr);
 }
 
 juce::AudioProcessorEditor* StudioReverbAudioProcessor::createEditor()
@@ -267,11 +201,7 @@ void StudioReverbAudioProcessor::setStateInformation(const void* data, int sizeI
 {
     if (auto xml = getXmlFromBinary(data, sizeInBytes))
         if (xml->hasTagName(apvts.state.getType()))
-        {
             apvts.replaceState(juce::ValueTree::fromXml(*xml));
-            lastIrChangeMs = 0;
-            irDirty = true;
-        }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

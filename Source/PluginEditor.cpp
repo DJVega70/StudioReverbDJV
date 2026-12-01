@@ -6,118 +6,134 @@ namespace
     {
         return v >= 1000.0 ? juce::String(v / 1000.0, v >= 10000.0 ? 1 : 2) + " kHz" : juce::String(juce::roundToInt(v)) + " Hz";
     }
-    juce::String fmtSec(double v) { return juce::String(v, 2) + " s"; }
-    juce::String fmtPct(double v) { return juce::String(v, 1) + "%"; }
-    juce::String fmtMs(double v)  { return juce::String(v, 1) + " ms"; }
-    juce::String fmtRate(double v){ return juce::String(v, 2) + " Hz"; }
+    juce::String fmtSec(double v)  { return v < 1.0 ? juce::String(juce::roundToInt(v * 1000.0)) + " ms" : juce::String(v, 2) + " s"; }
+    juce::String fmtPct(double v)  { return juce::String(juce::roundToInt(v)) + "%"; }
+    juce::String fmtMs(double v)   { return juce::String(v, v < 10.0 ? 1 : 0) + " ms"; }
+    juce::String fmtRate(double v) { return juce::String(v, 2) + " Hz"; }
+    juce::String fmtDb(double v)   { return v <= -59.9 ? juce::String("-inf") : (v > 0 ? "+" : "") + juce::String(v, 1) + " dB"; }
+    juce::String fmtSemi(double v) { return (v > 0 ? "+" : "") + juce::String(v, 2) + " st"; }
+    juce::String fmtX(double v)    { return juce::String(v, 2); }
+    juce::String fmtSigned(double v) { return (v > 0 ? "+" : "") + juce::String(v, 2); }
 }
 
 //==============================================================================
-void SpectrumView::refresh()
+void EnvelopeView::push(float levelDb, float factor)
 {
-    const int got = proc.pullSpectrumSamples(scratch.data(), (int) scratch.size());
-    for (int i = 0; i < got; ++i)
-    {
-        ring[(size_t) ringPos] = scratch[(size_t) i];
-        ringPos = (ringPos + 1) % fftSize;
-    }
-    if (got > 0)
-    {
-        for (int i = 0; i < fftSize; ++i) fftData[(size_t) i] = ring[(size_t) ((ringPos + i) % fftSize)];
-        std::fill(fftData.begin() + fftSize, fftData.end(), 0.0f);
-        window.multiplyWithWindowingTable(fftData.data(), (size_t) fftSize);
-        fft.performFrequencyOnlyForwardTransform(fftData.data());
-        const double fs = juce::jmax(8000.0, proc.getSampleRate());
-        for (int k = 1; k <= fftSize / 2; ++k)
-        {
-            const double f = (double) k * fs / fftSize;
-            const float db = vegaui::gainToDb(fftData[(size_t) k] / (fftSize * 0.25f))
-                             + 3.0f * (float) std::log2(juce::jmax(f, 20.0) / 1000.0);
-            auto& d = display[(size_t) k];
-            d = db > d ? db : d - 1.4f;
-        }
-    }
-    else
-        for (auto& d : display) d -= 1.4f;
+    levels[(size_t) head] = levelDb;
+    factors[(size_t) head] = factor;
+    head = (head + 1) % historySize;
     repaint();
 }
 
-void SpectrumView::paint(juce::Graphics& g)
+void EnvelopeView::paint(juce::Graphics& g)
 {
     auto b = getLocalBounds().toFloat();
     vegaui::drawScreen(g, b);
-    auto plot = b.reduced(10.0f, 8.0f).withTrimmedBottom(12.0f);
-    const double fs = juce::jmax(8000.0, proc.getSampleRate());
-    auto xFor = [&](double f) { return plot.getX() + (float) (std::log(f / 20.0) / std::log(1000.0)) * plot.getWidth(); };
+    auto plot = b.reduced(10.0f, 8.0f).withTrimmedTop(12.0f);
 
-    g.setFont(VegaFonts::ui(9.5f));
-    for (double f : { 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0 })
+    auto yForDb = [&](float db) { return juce::jmap(juce::jlimit(-60.0f, 0.0f, db), -60.0f, 0.0f, plot.getBottom(), plot.getY()); };
+    auto yForF  = [&](float f)  { return juce::jmap(juce::jlimit(0.0f, 1.0f, f), 0.0f, 1.0f, plot.getBottom(), plot.getY()); };
+
+    g.setFont(VegaFonts::ui(9.0f));
+    for (float db : { -12.0f, -24.0f, -36.0f, -48.0f })
     {
-        const float x = xFor(f);
+        const float y = yForDb(db);
         g.setColour(juce::Colours::white.withAlpha(0.06f));
-        g.drawVerticalLine((int) x, plot.getY(), plot.getBottom());
-        g.setColour(VegaColours::textDim);
-        g.drawText(f >= 1000 ? juce::String((int) (f / 1000)) + "k" : juce::String((int) f),
-                   (int) x - 15, (int) plot.getBottom() + 1, 30, 12, juce::Justification::centred);
+        g.drawHorizontalLine((int) y, plot.getX(), plot.getRight());
+        g.setColour(VegaColours::textDim.withAlpha(0.6f));
+        g.drawText(juce::String((int) db), (int) plot.getRight() - 24, (int) y - 11, 24, 10, juce::Justification::right);
     }
 
-    // shaded cut‑filter region
-    const float lc = proc.apvts.getRawParameterValue("lowcut")->load();
-    const float hc = proc.apvts.getRawParameterValue("highcut")->load();
-    g.setColour(juce::Colours::black.withAlpha(0.35f));
-    g.fillRect(juce::Rectangle<float>::leftTopRightBottom(plot.getX(), plot.getY(), xFor(lc), plot.getBottom()));
-    g.fillRect(juce::Rectangle<float>::leftTopRightBottom(xFor(hc), plot.getY(), plot.getRight(), plot.getBottom()));
-    g.setColour(VegaColours::accent.withAlpha(0.6f));
-    g.drawVerticalLine((int) xFor(lc), plot.getY(), plot.getBottom());
-    g.drawVerticalLine((int) xFor(hc), plot.getY(), plot.getBottom());
+    const int mode = juce::roundToInt(proc.apvts.getRawParameterValue("envmode")->load());
+    const float thr = proc.apvts.getRawParameterValue("threshold")->load();
 
-    juce::Path spec;
-    const int W = (int) plot.getWidth();
-    for (int px = 0; px <= W; px += 2)
+    auto trace = [&](const std::array<float, historySize>& data, auto yFor, juce::Colour c, bool filled)
     {
-        const double f0 = 20.0 * std::pow(1000.0, (double) px / W), f1 = 20.0 * std::pow(1000.0, (double) (px + 2) / W);
-        const int k0 = juce::jlimit(1, fftSize / 2, (int) (f0 * fftSize / fs));
-        const int k1 = juce::jlimit(k0, fftSize / 2, (int) (f1 * fftSize / fs));
-        float mx = -200.0f;
-        for (int k = k0; k <= k1; ++k) mx = juce::jmax(mx, display[(size_t) k]);
-        const float y = juce::jmap(juce::jlimit(-84.0f, 6.0f, mx), -84.0f, 6.0f, plot.getBottom(), plot.getY());
-        if (px == 0) { spec.startNewSubPath(plot.getX(), plot.getBottom()); spec.lineTo(plot.getX(), y); }
-        else spec.lineTo(plot.getX() + (float) px, y);
-    }
-    juce::Path fill(spec);
-    fill.lineTo(plot.getRight(), plot.getBottom()); fill.closeSubPath();
-    g.setGradientFill(juce::ColourGradient(juce::Colours::white.withAlpha(0.2f), 0, plot.getY(),
-                                           juce::Colours::white.withAlpha(0.02f), 0, plot.getBottom(), false));
-    g.fillPath(fill);
-    g.setColour(juce::Colours::white.withAlpha(0.55f));
-    g.strokePath(spec, juce::PathStrokeType(1.0f));
+        juce::Path p;
+        for (int i = 0; i < historySize; ++i)
+        {
+            const float x = plot.getX() + plot.getWidth() * (float) i / (float) (historySize - 1);
+            const float y = yFor(data[(size_t) ((head + i) % historySize)]);
+            if (i == 0) p.startNewSubPath(x, y); else p.lineTo(x, y);
+        }
+        if (filled)
+        {
+            juce::Path f(p);
+            f.lineTo(plot.getRight(), plot.getBottom()); f.lineTo(plot.getX(), plot.getBottom()); f.closeSubPath();
+            g.setGradientFill(juce::ColourGradient(c.withAlpha(0.22f), 0, plot.getY(), c.withAlpha(0.02f), 0, plot.getBottom(), false));
+            g.fillPath(f);
+        }
+        g.setColour(c);
+        g.strokePath(p, juce::PathStrokeType(1.2f));
+    };
+
+    // level (white like the Vega analyser), threshold (gold), envelope result (cyan)
+    trace(levels, yForDb, juce::Colours::white.withAlpha(0.6f), true);
+    g.setColour(VegaColours::gold.withAlpha(mode == 0 ? 0.3f : 0.85f));
+    const float ty = yForDb(thr);
+    for (float x = plot.getX(); x < plot.getRight(); x += 6.0f)
+        g.drawLine(x, ty, juce::jmin(x + 3.0f, plot.getRight()), ty, 1.2f);
+    if (mode != 0)
+        trace(factors, yForF, VegaColours::accent, false);
 
     g.setColour(VegaColours::textDim);
     g.setFont(VegaFonts::ui(10.0f, true));
-    g.drawText("REVERB OUTPUT SPECTRUM", (int) plot.getX() + 4, (int) plot.getY() + 2, 200, 12, juce::Justification::left);
+    const char* caption = mode == 1 ? "ENVELOPE  >  WET LEVEL" : mode == 2 ? "ENVELOPE  >  DECAY" : "ENVELOPE  (OFF)";
+    g.drawText(caption, (int) b.getX() + 14, (int) b.getY() + 6, 220, 12, juce::Justification::left);
 }
 
 //==============================================================================
 StudioReverbAudioProcessorEditor::StudioReverbAudioProcessorEditor(StudioReverbAudioProcessor& p)
     : AudioProcessorEditor(&p), proc(p),
-      decay   (p.apvts, "decay",    "Decay",     true,  fmtSec),
-      size    (p.apvts, "size",     "Room Size", true,  fmtPct),
-      damping (p.apvts, "damping",  "Damping",   false, fmtPct),
-      predelay(p.apvts, "predelay", "Pre-Delay", false, fmtMs),
-      modRate (p.apvts, "modrate",  "Mod Rate",  false, fmtRate),
-      modDepth(p.apvts, "moddepth", "Mod Depth", false, fmtPct),
-      lowCut  (p.apvts, "lowcut",   "Low Cut",   false, fmtHz),
-      highCut (p.apvts, "highcut",  "High Cut",  false, fmtHz),
-      mix     (p.apvts, "mix",      "Mix",       true,  fmtPct),
-      output  (p.apvts, "output",   "Output",    false, fmtPct),
-      spectrum(p)
+      wetGain   (p.apvts, "wetgain",    "Wet Gain",   false, fmtDb),
+      lowCut    (p.apvts, "lowcut",     "Low Cut",    false, fmtHz),
+      highCut   (p.apvts, "highcut",    "High Cut",   false, fmtHz),
+      decay     (p.apvts, "decay",      "Decay",      true,  fmtSec),
+      size      (p.apvts, "size",       "Size",       true,  fmtPct),
+      brightness(p.apvts, "brightness", "Brightness", false, fmtPct),
+      diffusion (p.apvts, "diffusion",  "Diffusion",  false, fmtPct),
+      character (p.apvts, "character",  "Character",  false, fmtX),
+      predelay  (p.apvts, "predelay",   "Pre-Delay",  false, fmtMs),
+      modAmp    (p.apvts, "modamp",     "Mod Amp",    false, fmtPct),
+      modFreq   (p.apvts, "modfreq",    "Mod Freq",   false, fmtRate),
+      reverbOn  (p.apvts, "reverbon",   "Reverb"),
+      hq        (p.apvts, "hq",         "HQ"),
+      freeze    (p.apvts, "freeze",     "Freeze Mode"),
+      pitchOn   (p.apvts, "pitchon",    "Pitch"),
+      pitch     (p.apvts, "pitch",      "Shift",      false, fmtSemi),
+      pitchFb   (p.apvts, "pitchfb",    "Feedback",   false, fmtPct),
+      dry       (p.apvts, "dry",        "Dry",        false, fmtDb),
+      wet       (p.apvts, "wet",        "Wet",        true,  fmtDb),
+      width     (p.apvts, "width",      "Width",      false, fmtX),
+      peakFreq  (p.apvts, "peakfreq",   "Peak Freq",  false, fmtHz),
+      peakGain  (p.apvts, "peakgain",   "Peak Gain",  false, fmtDb),
+      peakQ     (p.apvts, "peakq",      "Peak Q",     false, fmtX),
+      limiter   (p.apvts, "limiter",    "Limiter"),
+      envMode   (p.apvts, "envmode",    "Mode"),
+      sidechain (p.apvts, "sidechain",  "Side Chain"),
+      threshold (p.apvts, "threshold",  "Threshold",  false, fmtDb),
+      scale     (p.apvts, "scale",      "Scale",      false, fmtSigned),
+      attack    (p.apvts, "attack",     "Attack",     false, fmtMs),
+      release   (p.apvts, "release",    "Release",    false, fmtMs),
+      envView(p)
 {
     setLookAndFeel(&lnf);
-    for (auto* c : { &decay, &size, &damping, &predelay, &modRate, &modDepth, &lowCut, &highCut, &mix, &output })
+    for (juce::Component* c : std::initializer_list<juce::Component*> {
+             &wetGain, &lowCut, &highCut,
+             &decay, &size, &brightness, &diffusion, &character, &predelay, &modAmp, &modFreq, &reverbOn, &hq, &freeze,
+             &pitchOn, &pitch, &pitchFb,
+             &dry, &wet, &width, &peakFreq, &peakGain, &peakQ, &limiter,
+             &envMode, &sidechain, &threshold, &scale, &attack, &release,
+             &meter, &oled, &envView })
         addAndMakeVisible(c);
-    addAndMakeVisible(meter);
-    addAndMakeVisible(oled);
-    addAndMakeVisible(spectrum);
+
+    decay.slider.setTooltip("Time for the tail to fall 60 dB");
+    size.slider.setTooltip("0-10 plate, 10-50 acoustic rooms, 50+ cavernous. Changes echo spacing, not decay time");
+    character.slider.setTooltip("0.5 = smoothest tail. Lower = grittier, higher = bunched / fuzzy echoes");
+    diffusion.slider.setTooltip("Smears the early echoes so they don't sound like distinct repeats");
+    freeze.box.setTooltip("Freeze: hold the tail forever and stop new input. Sustain: hold the tail but keep adding input");
+    scale.slider.setTooltip("Positive = gated reverb, negative = ducking reverb");
+    sidechain.button.setTooltip("Use the plugin's sidechain input (route a mixer track to it in FL Studio) instead of the main input");
 
     resetButton.onClick = [this] { vegaui::resetAllParameters(proc); };
     resetButton.setTooltip("Reset all controls to default");
@@ -136,60 +152,97 @@ StudioReverbAudioProcessorEditor::~StudioReverbAudioProcessorEditor()
 void StudioReverbAudioProcessorEditor::timerCallback()
 {
     meter.setLevels(proc.outPeakL.exchange(0.0f), proc.outPeakR.exchange(0.0f));
-    spectrum.refresh();
+    envView.push(proc.engine.meterEnvDb.exchange(-100.0f), proc.engine.meterEnvFactor.load());
 
     auto v = [this](const char* id) { return proc.apvts.getRawParameterValue(id)->load(); };
-    oled.setLines("DECAY TIME", juce::String(v("decay"), 2) + " s",
-                  "PRE-DELAY", juce::String(juce::roundToInt(v("predelay"))) + " ms",
-                  "WET MIX", juce::String(juce::roundToInt(v("mix"))) + " %");
+    const int fz = juce::roundToInt(v("freeze"));
+    oled.setLines(fz == 1 ? "** FREEZE **" : fz == 2 ? "** SUSTAIN **" : "DECAY TIME",
+                  fmtSec(v("decay")),
+                  "SIZE", juce::String(juce::roundToInt(v("size"))),
+                  "PRE-DELAY", juce::String(juce::roundToInt(v("predelay"))) + " ms");
+
+    const bool lim = proc.engine.inputLimiting.load();
+    if (lim != limitLed) { limitLed = lim; repaint(limitLedArea); }
+    const bool sc = proc.sidechainConnected.load();
+    if (sc != scLed) { scLed = sc; repaint(scLedArea); }
 }
 
 void StudioReverbAudioProcessorEditor::paint(juce::Graphics& g)
 {
     g.fillAll(VegaColours::background);
     vegaui::drawTopBar(g, W, "REVERB  VP-2");
-    vegaui::drawBody(g, { 0, 35, W, 315 });
+    vegaui::drawBody(g, { 0, 35, W, 357 });
+    vegaui::drawBody(g, { 0, 396, W, H - 30 - 396 });
 
-    const char* titles[] { "SPACE", "CHARACTER", "TONE", "OUTPUT", "OUT" };
+    const char* titles[] { "INPUT", "REVERB", "PITCH", "OUTPUT", "OUT" };
     for (int i = 0; i < 5; ++i)
-        vegaui::drawSection(g, { sectionX[(size_t) i], 40, sectionX[(size_t) i + 1] - sectionX[(size_t) i], 304 }, titles[i], i > 0);
+        vegaui::drawSection(g, { sectionX[(size_t) i], 40, sectionX[(size_t) i + 1] - sectionX[(size_t) i], 348 }, titles[i], i > 0);
+    vegaui::drawSection(g, { 0, 400, 560, 166 }, "ENVELOPE", false);
 
-    g.setColour(VegaColours::textDim.withAlpha(0.35f));
-    g.setFont(VegaFonts::ui(10.0f, true));
-    g.drawText("V E G A   P R O D U C T I O N S", sectionX[0], 322, sectionX[1] - sectionX[0], 14, juce::Justification::centred);
+    // input limiter LED (lights when Wet Gain drives the reverb input too hard)
+    auto led = [&g](juce::Rectangle<int> r, bool on, juce::Colour c, const char* text)
+    {
+        auto dot = juce::Rectangle<float>(7.0f, 7.0f).withCentre({ (float) r.getX() + 5.0f, (float) r.getCentreY() });
+        g.setColour(on ? c : juce::Colour(0xff3a3a3a));
+        g.fillEllipse(dot);
+        if (on) { g.setColour(c.withAlpha(0.35f)); g.fillEllipse(dot.expanded(3.0f)); }
+        g.setColour(VegaColours::textDim);
+        g.setFont(VegaFonts::ui(9.0f, true));
+        g.drawText(text, r.withTrimmedLeft(13), juce::Justification::centredLeft);
+    };
+    led(limitLedArea, limitLed, juce::Colour(0xffff5a5a), "LIMIT");
+    led(scLedArea, scLed, VegaColours::accent, "SC INPUT");
 
-    vegaui::drawBottomBar(g, { 0, H - 30, W, 30 }, "STEREO ALGORITHMIC REVERB");
+    vegaui::drawBottomBar(g, { 0, H - 30, W, 30 }, "STEREO ALGORITHMIC REVERB  -  V E G A   P R O D U C T I O N S");
 }
 
 void StudioReverbAudioProcessorEditor::resized()
 {
-    sectionX = { 0, 340, 600, 740, 990, W };
+    sectionX = { 0, 130, 570, 690, 990, W };
     resetButton.setBounds(W - 70, 7, 60, 20);
 
-    // SPACE — two big knobs
-    decay.setBounds(20, 60, 150, 190);
-    size .setBounds(175, 60, 150, 190);
+    // INPUT
+    const int ix = sectionX[0] + 10, iw = sectionX[1] - sectionX[0] - 20;
+    wetGain.setBounds(ix, 56, iw, 100);
+    lowCut .setBounds(ix, 158, iw, 100);
+    highCut.setBounds(ix, 260, iw, 100);
+    limitLedArea = { ix + 28, 368, 60, 12 };
 
-    // CHARACTER — 2 x 2
-    const int cw = (sectionX[2] - sectionX[1]) / 2;
-    damping .setBounds(sectionX[1] + 10,      60,  cw - 20, 120);
-    predelay.setBounds(sectionX[1] + cw + 10, 60,  cw - 20, 120);
-    modRate .setBounds(sectionX[1] + 10,      190, cw - 20, 120);
-    modDepth.setBounds(sectionX[1] + cw + 10, 190, cw - 20, 120);
+    // REVERB: 4 x 2 knobs + switches row
+    const int rx = sectionX[1] + 5, cw = (sectionX[2] - sectionX[1] - 10) / 4;
+    vegaui::Knob* grid[2][4] { { &decay, &size, &brightness, &diffusion }, { &character, &predelay, &modAmp, &modFreq } };
+    for (int row = 0; row < 2; ++row)
+        for (int col = 0; col < 4; ++col)
+            grid[row][col]->setBounds(rx + col * cw + 3, 56 + row * 120, cw - 6, 118);
+    reverbOn.setBounds(rx + 3, 302, cw - 6, 80);
+    freeze  .setBounds(rx + cw + 10, 310, cw * 2 - 20, 50);
+    hq      .setBounds(rx + 3 * cw + 3, 302, cw - 6, 80);
 
-    // TONE — stacked
-    lowCut .setBounds(sectionX[2] + 15, 60,  sectionX[3] - sectionX[2] - 30, 120);
-    highCut.setBounds(sectionX[2] + 15, 190, sectionX[3] - sectionX[2] - 30, 120);
+    // PITCH
+    const int px = sectionX[2] + 8, pw = sectionX[3] - sectionX[2] - 16;
+    pitchOn.setBounds(px, 56, pw, 80);
+    pitch  .setBounds(px, 142, pw, 118);
+    pitchFb.setBounds(px, 264, pw, 118);
 
-    // OUTPUT — big Mix, Output
-    mix   .setBounds(sectionX[3] + 10,  60, 140, 190);
-    output.setBounds(sectionX[3] + 150, 100, 90, 120);
+    // OUTPUT: 3 x 2 knobs + limiter
+    const int ox = sectionX[3] + 5, ow = (sectionX[4] - sectionX[3] - 10) / 3;
+    vegaui::Knob* og[2][3] { { &dry, &wet, &width }, { &peakFreq, &peakGain, &peakQ } };
+    for (int row = 0; row < 2; ++row)
+        for (int col = 0; col < 3; ++col)
+            og[row][col]->setBounds(ox + col * ow + 3, 56 + row * 120, ow - 6, 118);
+    limiter.setBounds(ox + ow + 3, 302, ow - 6, 80);
 
     // meters
-    meter.setBounds(sectionX[4] + 18, 52, 70, 280);
+    meter.setBounds(sectionX[4] + 18, 52, 70, 330);
 
-    // analysis row
-    spectrum.setBounds(10, 358, 760, 162);
-    oled.setBounds(780, 358, 290, 162);
+    // ENVELOPE row
+    envMode  .setBounds(14, 420, 106, 50);
+    sidechain.setBounds(14, 472, 106, 78);
+    scLedArea = { 24, 551, 90, 12 };
+    vegaui::Knob* ek[] { &threshold, &scale, &attack, &release };
+    for (int i = 0; i < 4; ++i)
+        ek[i]->setBounds(132 + i * 106, 418, 100, 128);
+
+    envView.setBounds(570, 406, 290, 158);
+    oled   .setBounds(870, 406, 200, 158);
 }
-
